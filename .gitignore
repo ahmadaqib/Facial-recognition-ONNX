@@ -10,3 +10,4 @@ models/*.onnx
 internal/face/testdata/golden/
 .e2e/
 third_party/
+*.log

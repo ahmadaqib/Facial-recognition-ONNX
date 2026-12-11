@@ -180,6 +180,21 @@
     ['Asimetri kiri-kanan', 'lr_asymmetry', (v, t) => v <= t.LR_ASYM_MAX, (t) => `≤ ${t.LR_ASYM_MAX}`],
     ['Liveness', 'liveness', (v, t) => v >= t.LIVENESS_MIN, (t) => `≥ ${t.LIVENESS_MIN}`],
   ]
+  // spec.md §6: user-facing message per code (403s are generic unless DEBUG_RESPONSE=1)
+  const MSG = {
+    ENROLLED: 'Wajah terdaftar', VERIFIED: 'Absen berhasil',
+    NOT_ENROLLED: 'Belum ada wajah terdaftar: lakukan Enroll dulu',
+    UNSTABLE_CAPTURE: 'Tahan HP tetap stabil', BLURRY_IMAGE: 'Gambar buram, bersihkan kamera',
+    POOR_LIGHTING: 'Cari tempat lebih terang', GLARE_DETECTED: 'Hindari pantulan cahaya / kacamata',
+    UNEVEN_LIGHTING: 'Hadapkan wajah ke sumber cahaya', NO_FACE: 'Wajah tidak terdeteksi',
+    MULTIPLE_FACES: 'Pastikan hanya satu wajah di kamera', SPOOF_REJECTED: 'Liveness rendah (terdeteksi seperti layar/foto)',
+    STATIC_FEED_DETECTED: 'Frame statis terdeteksi', FACE_MISMATCH: 'Wajah tidak cocok', REPLAY_DETECTED: 'Frame sama dikirim ulang',
+    VERIFICATION_FAILED: 'Verifikasi gagal', CHALLENGE_EXPIRED_OR_USED: 'Waktu habis, coba lagi',
+    ENROLL_LIMIT: 'Sudah 3 enroll (maksimal)', DUPLICATE_FACE: 'Wajah ini sudah terdaftar di karyawan lain',
+    GPS_REQUIRED: 'Izinkan akses lokasi', BUSY: 'Server sibuk, coba lagi', UNAUTHORIZED: 'Token API salah',
+  }
+  const selected = $derived(employees.find((e) => e.id === empId))
+  const enrolled = $derived((selected?.anchors ?? 0) > 0)
   const fmt = (v, d = 3) => (v === null || v === undefined ? '–' : Number(v).toFixed(d))
   const pct = (v) => (v * 100).toFixed(1) + '%'
 </script>
@@ -225,14 +240,16 @@
 
       <div class="row">
         <button disabled={busy || !empId} onclick={() => run('ENROLL')}>Enroll</button>
-        <button class="primary" disabled={busy || !empId} onclick={() => run('CHECK_IN')}>Check-in</button>
-        <button disabled={busy || !empId} onclick={() => run('CHECK_OUT')}>Check-out</button>
+        <button class="primary" disabled={busy || !empId || !enrolled} onclick={() => run('CHECK_IN')}>Check-in</button>
+        <button disabled={busy || !empId || !enrolled} onclick={() => run('CHECK_OUT')}>Check-out</button>
       </div>
+      {#if empId && !enrolled}<p class="muted">Check-in aktif setelah Enroll berhasil minimal 1×.</p>{/if}
       {#if step}<p class="muted">{step}</p>{/if}
 
       {#if result}
         <div class="result" class:ok={resultHttp === 200} class:bad={resultHttp !== 200}>
-          <strong>{resultHttp || ''} {result.status ?? result.error}</strong>
+          <strong>{MSG[result.status ?? result.error] ?? (result.status ?? result.error)}</strong>
+          <div class="muted">{resultHttp || ''} {result.status ?? result.error}</div>
           {#if result.would_reject}<div>Log-only: akan ditolak <b>{result.would_reject.code}</b></div>{/if}
           {#if result.gate && resultHttp !== 200}<div>Gate: <b>{result.gate.code}</b></div>{/if}
           {#if result.similarity !== undefined}<div>Similarity: {fmt(result.similarity)} (min {cfg?.thresholds.SIMILARITY_MIN})</div>{/if}
