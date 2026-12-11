@@ -78,3 +78,6 @@ Foto biasa: `python3 python/golden.py internal/face/testdata/golden --add-image 
 ## Batasan harness ini
 - Tanpa autentikasi: `employee_id` dikirim client. Auth dan geofence (v5) belum ada.
 - Liveness hanya MiniFASNetV2 (2.7×), belum ensemble dengan V1SE (4.0×).
+
+## Lisensi
+Kode di repo ini: [MIT](LICENSE). Model ONNX (diunduh terpisah lewat `scripts/download_models.*`) mengikuti lisensi upstream masing-masing dan tidak termasuk lisensi ini.
