@@ -29,6 +29,7 @@ code() { $PY -c "import json;b=json.load(open('$T/e2e_body.json'));print(b.get('
 
 c=$(chal CHECK_IN); s=$(verify "$c" k0 smoke_prev.png smoke_main.png); expect "check-in before enroll" "409 NOT_ENROLLED" "$s $(code)"
 c=$(chal ENROLL);   s=$(verify "$c" k1 smoke_prev.png smoke_main.png); expect "enroll" "200 ENROLLED" "$s $(code)"
+[[ "$s" == 409 ]] && echo "  hint: DUPLICATE_FACE means this DB already has the fixture face from an earlier run; use a fresh DB"
 c=$(chal CHECK_IN); s=$(verify "$c" k2 small_prev.png small_main.png); expect "check-in" "200 VERIFIED" "$s $(code)"
 cp $T/e2e_body.json $T/e2e_first.json
 s=$(verify "$c" k2 small_prev.png small_main.png)
@@ -39,6 +40,16 @@ c=$(chal CHECK_IN); s=$(verify "$c" k4 small_prev.png small_main.png); expect "s
 c=$(chal CHECK_IN); s=$(verify "$c" k5 same.png same.png); expect "identical prev/main" "403 STATIC_FEED_DETECTED" "$s $(code)"
 c=$(chal CHECK_IN); s=$(verify "$c" k6 noface.png noface.png); expect "no face" "422 NO_FACE" "$s $(code)"
 c=$(chal CHECK_IN); s=$(verify "$c" k7 dark_prev.png dark_main.png); expect "dark frame" "422 BLURRY_IMAGE" "$s $(code)"
+
+# same face enrolled under a second employee -> DUPLICATE_FACE
+emp1=$emp
+emp=$(curl -sf -XPOST "$API/employees" -H 'Content-Type: application/json' -d '{"name":"e2e-dup-'$RANDOM'"}' | j "['id']")
+c=$(chal ENROLL); s=$(verify "$c" k8 smoke_prev.png smoke_main.png); expect "duplicate face, other employee" "409 DUPLICATE_FACE" "$s $(code)"
+emp=$emp1
+
+s=$(curl -s -o $T/e2e_body.json -w '%{http_code}' -XPOST "$API/face/verify" -H "Idempotency-Key: k9" \
+  -F employee_id="not-a-uuid" -F challenge_id="x" -F frame_prev=@"$FX/smoke_prev.png" -F frame_main=@"$FX/smoke_main.png")
+expect "invalid ids" "400 INVALID_ID" "$s $(code)"
 
 # concurrency: two parallel requests for the same employee -> one 429
 c1=$(chal CHECK_IN); c2=$(chal CHECK_IN)

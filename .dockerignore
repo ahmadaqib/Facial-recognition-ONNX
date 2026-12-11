@@ -1,0 +1,14 @@
+.git
+.github
+.e2e
+bin
+data
+docs
+third_party
+web/node_modules
+web/dist
+models/*.onnx
+internal/face/testdata
+python/__pycache__
+*.pem
+logs.csv

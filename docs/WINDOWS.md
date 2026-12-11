@@ -5,6 +5,22 @@ kecuali yang ditandai **Git Bash**.
 
 > Kenapa butuh `gcc`? Binding ONNX Runtime untuk Go (`onnxruntime_go`) memakai cgo, jadi Go perlu compiler C di Windows.
 
+## Jalur cepat: Docker Desktop
+
+Kalau hanya ingin menjalankan server (tanpa mengubah kode Go), cukup Docker Desktop. Tidak perlu gcc, DLL ONNX Runtime, atau PATH:
+
+```powershell
+winget install -e --id Docker.DockerDesktop
+git clone https://github.com/ahmadaqib/Facial-recognition-ONNX.git
+cd Facial-recognition-ONNX
+docker network create facenet
+docker run -d --name fv-db --network facenet -e POSTGRES_PASSWORD=test -e POSTGRES_DB=facerecog postgres:17
+docker build -t face-verify .
+docker run --rm -p 8080:8080 --network facenet -e DATABASE_URL=postgres://postgres:test@fv-db:5432/facerecog -e DEBUG_RESPONSE=1 face-verify
+```
+
+Buka http://localhost:8080. Langkah 1–8 di bawah hanya diperlukan untuk development (build dari source, `go test`, skrip Python).
+
 ## 1. Install tools
 
 Buka PowerShell, lalu jalankan:

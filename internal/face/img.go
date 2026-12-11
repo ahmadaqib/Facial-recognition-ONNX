@@ -25,6 +25,14 @@ type Gray struct {
 // Decode turns JPEG/PNG bytes into BGR. Golden fixtures are PNG so pixels match cv2.imread exactly;
 // JPEG decoders (Go vs libjpeg-turbo) may differ by ±1-2 levels.
 func Decode(b []byte) (*BGR, error) {
+	// check dimensions from the header first: a small compressed file can declare a huge canvas
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(b))
+	if err != nil {
+		return nil, fmt.Errorf("decode: %w", err)
+	}
+	if cfg.Width > MaxSide || cfg.Height > MaxSide {
+		return nil, ErrFrameTooLarge
+	}
 	src, _, err := image.Decode(bytes.NewReader(b))
 	if err != nil {
 		return nil, fmt.Errorf("decode: %w", err)

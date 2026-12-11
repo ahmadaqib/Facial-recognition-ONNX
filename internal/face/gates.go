@@ -22,6 +22,7 @@ type Thresholds struct {
 	SimilarityMin    float64 `env:"SIMILARITY_MIN" json:"SIMILARITY_MIN"`
 	ReplayCosMax     float64 `env:"REPLAY_COS_MAX" json:"REPLAY_COS_MAX"`
 	RollingAnchorMin float64 `env:"ROLLING_ANCHOR_MIN" json:"ROLLING_ANCHOR_MIN"`
+	DuplicateFaceMin float64 `env:"DUPLICATE_FACE_MIN" json:"DUPLICATE_FACE_MIN"` // > 1 disables the check
 }
 
 func DefaultThresholds() Thresholds {
@@ -29,7 +30,7 @@ func DefaultThresholds() Thresholds {
 		FaceIoUMin: 0.50, MADFaceMin: 0.4, MADFaceMax: 35.0, LMShiftMinPx: 0.15,
 		BlurMin: 80.0, LumaMin: 30, LumaMax: 225, LumaStdMin: 18.0,
 		GlareRatioMax: 0.12, LRAsymMax: 65.0, LivenessMin: 0.85,
-		SimilarityMin: 0.40, ReplayCosMax: 0.996, RollingAnchorMin: 0.65,
+		SimilarityMin: 0.40, ReplayCosMax: 0.996, RollingAnchorMin: 0.65, DuplicateFaceMin: 0.40,
 	}
 }
 

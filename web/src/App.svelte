@@ -26,8 +26,21 @@
     } catch { return crypto.randomUUID() }
   }
 
-  async function api(path, opts = {}) {
-    const r = await fetch('/api/v1' + path, opts)
+  // API_TOKEN on the server -> ask once, keep it in this browser
+  function token() {
+    try { return localStorage.getItem('api_token') || '' } catch { return '' }
+  }
+  async function api(path, opts = {}, retried = false) {
+    const headers = { ...(opts.headers || {}) }
+    if (token()) headers.Authorization = 'Bearer ' + token()
+    const r = await fetch('/api/v1' + path, { ...opts, headers })
+    if (r.status === 401 && !retried) {
+      const t = prompt('API token:')
+      if (t) {
+        try { localStorage.setItem('api_token', t) } catch {}
+        return api(path, opts, true)
+      }
+    }
     const body = r.status === 204 ? null : await r.json().catch(() => null)
     return { status: r.status, body }
   }

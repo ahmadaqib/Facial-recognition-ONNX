@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/ahmadaqib/Facial-recognition-ONNX/internal/face"
@@ -22,6 +23,14 @@ const maxFrameBytes = 2 << 20
 
 // verify implements spec.md §3.2. Order is mandatory: lock → idempotency → atomic claim → pipeline → log.
 func (s *server) verify(w http.ResponseWriter, r *http.Request) {
+	select { // shed load before reading the body: overload must not turn into unbounded memory
+	case s.inflight <- struct{}{}:
+		defer func() { <-s.inflight }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		errJSON(w, 503, "BUSY")
+		return
+	}
 	ctx := r.Context()
 	key := r.Header.Get("Idempotency-Key")
 	deviceID := r.Header.Get("X-Device-Id")
@@ -29,11 +38,18 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "IDEMPOTENCY_KEY_REQUIRED")
 		return
 	}
-	if err := r.ParseMultipartForm(2*maxFrameBytes + 1<<16); err != nil {
+	// cap the whole body: ParseMultipartForm alone spills oversized parts to temp files without limit
+	r.Body = http.MaxBytesReader(w, r.Body, 2*maxFrameBytes+1<<16)
+	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		errJSON(w, 400, "INVALID_MULTIPART")
 		return
 	}
-	empID, chID := r.FormValue("employee_id"), r.FormValue("challenge_id")
+	defer r.MultipartForm.RemoveAll()
+	empID, chID := strings.ToLower(r.FormValue("employee_id")), strings.ToLower(r.FormValue("challenge_id"))
+	if !isUUID(empID) || !isUUID(chID) {
+		errJSON(w, 400, "INVALID_ID")
+		return
+	}
 	gapMs, _ := strconv.Atoi(r.FormValue("frame_gap_ms"))
 	var label *string
 	if l := r.FormValue("label"); l == "genuine" || l == "spoof" {
@@ -73,7 +89,7 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 	var stStatus int
 	var stBody json.RawMessage
 	err = tx.QueryRow(ctx, `SELECT response_status, response_body FROM face_verification_logs
-		WHERE employee_id::text=$1 AND idempotency_key=$2`, empID, key).Scan(&stStatus, &stBody)
+		WHERE employee_id=$1::uuid AND idempotency_key=$2`, empID, key).Scan(&stStatus, &stBody)
 	if err == nil {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Idempotent-Replay", "true")
@@ -89,7 +105,7 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 	var chCreated time.Time
 	var purpose string
 	err = tx.QueryRow(ctx, `UPDATE face_challenges SET consumed_at=NOW()
-		WHERE id::text=$1 AND employee_id::text=$2 AND consumed_at IS NULL AND expires_at > clock_timestamp()
+		WHERE id=$1::uuid AND employee_id=$2::uuid AND consumed_at IS NULL AND expires_at > clock_timestamp()
 		RETURNING created_at, purpose`, chID, empID).Scan(&chCreated, &purpose)
 	if errors.Is(err, pgx.ErrNoRows) {
 		errJSON(w, 410, "CHALLENGE_EXPIRED_OR_USED")
@@ -101,7 +117,14 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 
 	// 4) pipeline
 	t0 := time.Now()
-	m, aerr := s.pool.Analyze(ctx, prev, main)
+	qctx, qcancel := context.WithTimeout(ctx, s.queueWait)
+	m, aerr := s.pool.Analyze(qctx, prev, main)
+	qcancel()
+	if errors.Is(aerr, context.DeadlineExceeded) { // all workers busy: rollback keeps the challenge usable
+		w.Header().Set("Retry-After", "1")
+		errJSON(w, 503, "BUSY")
+		return
+	}
 	if aerr != nil && !errors.Is(aerr, face.ErrNoFace) && !errors.Is(aerr, face.ErrMultipleFaces) && !errors.Is(aerr, face.ErrFrameTooLarge) {
 		s.internal(w, aerr) // rollback: challenge stays unclaimed, client may retry
 		return
@@ -136,7 +159,7 @@ func (s *server) verify(w http.ResponseWriter, r *http.Request) {
 		if purpose != "ENROLL" && deviceID != "" {
 			err = tx.QueryRow(ctx, `SELECT EXISTS(
 				SELECT 1 FROM face_verification_logs
-				WHERE device_id=$1 AND employee_id::text<>$2 AND status='VERIFIED'
+				WHERE device_id=$1 AND employee_id<>$2::uuid AND status='VERIFIED'
 				  AND created_at >= (date_trunc('day', NOW() AT TIME ZONE $3) AT TIME ZONE $3))
 				AND NOT EXISTS(SELECT 1 FROM face_registered_kiosks WHERE device_id=$1 AND is_active)`,
 				deviceID, empID, s.tz).Scan(&alert)
@@ -240,18 +263,30 @@ func (s *server) decide(ctx context.Context, tx pgx.Tx, empID, purpose string, m
 
 	if purpose == "ENROLL" {
 		var n int
-		if err := tx.QueryRow(ctx, `SELECT count(*) FROM face_templates WHERE employee_id::text=$1 AND slot='ANCHOR'`, empID).Scan(&n); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM face_templates WHERE employee_id=$1::uuid AND slot='ANCHOR'`, empID).Scan(&n); err != nil {
 			return d, err
 		}
 		if gate == nil && n >= 3 {
 			gate = &face.Reject{Status: 409, Code: "ENROLL_LIMIT"}
+		}
+		if gate == nil && s.th.DuplicateFaceMin <= 1 {
+			// one face must not be enrolled under two employees (buddy punching via a second account)
+			var other float64
+			if err := tx.QueryRow(ctx, `SELECT COALESCE(max(
+					(SELECT sum(a*b) FROM unnest(embedding, $2::real[]) AS t(a, b))), 0)
+				FROM face_templates WHERE slot='ANCHOR' AND employee_id<>$1::uuid`, empID, m.Embedding).Scan(&other); err != nil {
+				return d, err
+			}
+			if other >= s.th.DuplicateFaceMin {
+				gate = &face.Reject{Status: 409, Code: "DUPLICATE_FACE"}
+			}
 		}
 		d.reject, d.rejectWould, d.pass = gate, gate, gate == nil // enrollment always enforced
 		return d, nil
 	}
 
 	// Tahap 4: match vs all templates; anchorMax separately (anti-drift rule)
-	rows, err := tx.Query(ctx, `SELECT slot, embedding FROM face_templates WHERE employee_id::text=$1`, empID)
+	rows, err := tx.Query(ctx, `SELECT slot, embedding FROM face_templates WHERE employee_id=$1::uuid`, empID)
 	if err != nil {
 		return d, err
 	}
@@ -273,7 +308,7 @@ func (s *server) decide(ctx context.Context, tx pgx.Tx, empID, purpose string, m
 	}
 	// Tahap 5: near-identity replay vs last 20 VERIFIED in 7 days
 	rows, err = tx.Query(ctx, `SELECT embedding FROM face_verification_logs
-		WHERE employee_id::text=$1 AND status='VERIFIED' AND embedding IS NOT NULL AND created_at > NOW() - INTERVAL '7 days'
+		WHERE employee_id=$1::uuid AND status='VERIFIED' AND embedding IS NOT NULL AND created_at > NOW() - INTERVAL '7 days'
 		ORDER BY created_at DESC LIMIT 20`, empID)
 	if err != nil {
 		return d, err
@@ -349,11 +384,10 @@ func readFrame(r *http.Request, field string) (*face.BGR, error) {
 		return nil, errors.New("FRAME_TOO_LARGE")
 	}
 	img, err := face.Decode(b)
-	if err != nil {
+	if errors.Is(err, face.ErrFrameTooLarge) {
+		return nil, err
+	} else if err != nil {
 		return nil, errors.New("BAD_FRAME")
-	}
-	if img.W > face.MaxSide || img.H > face.MaxSide {
-		return nil, errors.New("FRAME_TOO_LARGE")
 	}
 	return img, nil
 }

@@ -1,7 +1,7 @@
 // Command server: face attendance API (spec.md v6) + static test UI (web/dist).
 //
-// Test-harness note: employee_id comes from the request body (no auth). Real auth/session handling
-// and geofence checks are [v5] and out of scope for this calibration build.
+// employee_id comes from the request body. API_TOKEN gates the whole API with one shared bearer token
+// (enough for a calibration deployment); per-user auth and geofence checks are [v5] and out of scope.
 package main
 
 import (
@@ -13,9 +13,12 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"runtime"
 	"sort"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/ahmadaqib/Facial-recognition-ONNX/internal/face"
@@ -34,6 +37,8 @@ type server struct {
 	framesDir string // SAVE_FRAMES_DIR: save every attempt as PNG pair (golden fixtures / review)
 	tz        string
 	postAudit bool
+	queueWait time.Duration // max wait for a free face worker before 503 BUSY
+	inflight  chan struct{} // admission control: bounds queued verifies (each holds decoded frames in memory)
 }
 
 func env(k, def string) string {
@@ -44,7 +49,14 @@ func env(k, def string) string {
 }
 
 func main() {
-	workers, _ := strconv.Atoi(env("FACE_WORKERS", strconv.Itoa(runtime.NumCPU())))
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" { // for Docker HEALTHCHECK (no curl in the image)
+		os.Exit(healthcheck())
+	}
+	// GOMAXPROCS is cgroup-aware (Go >= 1.25); NumCPU would report the host's CPUs inside a container
+	workers, _ := strconv.Atoi(env("FACE_WORKERS", strconv.Itoa(runtime.GOMAXPROCS(0))))
+	if workers < 1 {
+		log.Fatal("FACE_WORKERS must be >= 1")
+	}
 	th, err := face.LoadThresholds()
 	if err != nil {
 		log.Fatal(err)
@@ -76,7 +88,10 @@ func main() {
 		framesDir: os.Getenv("SAVE_FRAMES_DIR"),
 		tz:        env("OFFICE_TZ", "UTC"),
 		postAudit: env("ROLLOUT_POST_AUDIT", "1") == "1",
+		queueWait: 5 * time.Second,
 	}
+	maxInflight, _ := strconv.Atoi(env("MAX_INFLIGHT", strconv.Itoa(workers*4)))
+	s.inflight = make(chan struct{}, max(maxInflight, 1))
 	if s.framesDir != "" {
 		if err := os.MkdirAll(s.framesDir, 0o755); err != nil {
 			log.Fatal(err)
@@ -93,15 +108,46 @@ func main() {
 	mux.HandleFunc("GET /api/v1/logs", s.listLogs)
 	mux.HandleFunc("PATCH /api/v1/logs/{id}", s.labelLog)
 	mux.HandleFunc("GET /api/v1/stats", s.stats)
+	mux.HandleFunc("GET /healthz", s.healthz)
 	mux.Handle("/", http.FileServer(http.Dir(env("WEB_DIR", "web/dist"))))
 
-	addr := ":" + env("PORT", "8080")
-	log.Printf("listening %s workers=%d mode=%s", addr, workers, map[bool]string{true: "log_only", false: "enforce"}[s.logOnly])
-	if cert, key := os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY"); cert != "" {
-		// phones need HTTPS for getUserMedia/geolocation (e.g. mkcert certs for the LAN IP)
-		log.Fatal(http.ListenAndServeTLS(addr, cert, key, mux))
+	retention, _ := strconv.Atoi(env("EMBEDDING_RETENTION_DAYS", "8"))
+	go s.retentionLoop(ctx, max(retention, 8)) // >= replay window (7 days) + 1
+
+	srv := &http.Server{
+		Addr:              ":" + env("PORT", "8080"),
+		Handler:           accessLog(withToken(os.Getenv("API_TOKEN"), mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
-	log.Fatal(http.ListenAndServe(addr, mux))
+	go func() {
+		log.Printf("listening %s workers=%d mode=%s auth=%v", srv.Addr, workers,
+			map[bool]string{true: "log_only", false: "enforce"}[s.logOnly], os.Getenv("API_TOKEN") != "")
+		var err error
+		if cert, key := os.Getenv("TLS_CERT"), os.Getenv("TLS_KEY"); cert != "" {
+			// phones need HTTPS for getUserMedia/geolocation (e.g. mkcert certs for the LAN IP)
+			err = srv.ListenAndServeTLS(cert, key)
+		} else {
+			err = srv.ListenAndServe()
+		}
+		if !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+	}()
+
+	// graceful shutdown: finish in-flight verifications (their transactions commit) before exit
+	stop, cancel := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+	<-stop.Done()
+	log.Print("shutting down")
+	sctx, scancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer scancel()
+	if err := srv.Shutdown(sctx); err != nil {
+		log.Print("shutdown: ", err)
+	}
+	db.Close()
 }
 
 func migrate(ctx context.Context, db *pgxpool.Pool) error {
@@ -233,6 +279,10 @@ func (s *server) createChallenge(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "INVALID_BODY")
 		return
 	}
+	if in.EmployeeID = strings.ToLower(in.EmployeeID); !isUUID(in.EmployeeID) {
+		errJSON(w, 400, "INVALID_ID")
+		return
+	}
 	ttl := map[string]int{"ENROLL": 45, "CHECK_IN": 30, "CHECK_OUT": 30}[in.Purpose]
 	if ttl == 0 {
 		errJSON(w, 400, "INVALID_PURPOSE")
@@ -287,7 +337,11 @@ func (s *server) labelLog(w http.ResponseWriter, r *http.Request) {
 		errJSON(w, 400, "INVALID_LABEL")
 		return
 	}
-	tag, err := s.db.Exec(r.Context(), `UPDATE face_verification_logs SET label=$2 WHERE id=$1`, r.PathValue("id"), in.Label)
+	if !isUUID(r.PathValue("id")) {
+		errJSON(w, 400, "INVALID_ID")
+		return
+	}
+	tag, err := s.db.Exec(r.Context(), `UPDATE face_verification_logs SET label=$2 WHERE id=$1::uuid`, r.PathValue("id"), in.Label)
 	if err != nil || tag.RowsAffected() == 0 {
 		errJSON(w, 404, "LOG_NOT_FOUND")
 		return

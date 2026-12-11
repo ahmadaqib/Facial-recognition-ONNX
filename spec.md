@@ -94,6 +94,10 @@ Aturan:
 - Challenge yang sudah di-claim **selalu habis**, apa pun hasilnya (200/403/422). Tidak ada "refund" challenge.
 - Semua hasil terminal (200, 403, 422) disimpan beserta respons → retry dengan key sama mendapat respons identik.
 - `Idempotency-Key` unik per `(employee_id, idempotency_key)`.
+- `employee_id` dan `challenge_id` divalidasi sebagai UUID di boundary, lalu dibandingkan sebagai `uuid`
+  (bukan `::text`) agar index unik `(employee_id, idempotency_key)` terpakai.
+- Body request dibatasi total 4 MB+; dimensi frame dicek dari header gambar sebelum decode penuh (cegah decompression bomb).
+- Privasi: embedding di log hanya disimpan `EMBEDDING_RETENTION_DAYS` (default 8, minimal 8 = jendela replay 7 hari + 1).
 
 ### 3.3 Respons `200 OK`
 ```json
@@ -244,7 +248,10 @@ Prasyarat dari v5 yang **harus sudah ada** (cek sebelum migrasi; tambahkan jika 
 | 422 | `NO_FACE` / `MULTIPLE_FACES` | Deteksi gagal | "Wajah tidak terdeteksi" / "Pastikan hanya satu wajah" |
 | 409 | `NOT_ENROLLED` | Check-in tanpa template | "Lakukan enrollment dulu" |
 | 409 | `ENROLL_LIMIT` | Sudah 3 ANCHOR | (admin) |
-| 400 | `FRAME_TOO_LARGE` / `BAD_FRAME` / `GPS_REQUIRED` | Input tidak valid (challenge tidak dikonsumsi) | – |
+| 400 | `FRAME_TOO_LARGE` / `BAD_FRAME` / `GPS_REQUIRED` / `INVALID_ID` | Input tidak valid (challenge tidak dikonsumsi) | – |
+| 409 | `DUPLICATE_FACE` | Wajah enroll cocok (≥ `DUPLICATE_FACE_MIN`) dengan ANCHOR karyawan lain | (admin) |
+| 503 | `BUSY` | Antrean verify penuh (`MAX_INFLIGHT`, default 4×worker) atau tidak ada worker bebas dalam 5 s; transaksi di-rollback, challenge tetap bisa dipakai | (silent retry, key sama) |
+| 401 | `UNAUTHORIZED` | `API_TOKEN` aktif dan header salah/kosong | – |
 
 403 ke user selalu `VERIFICATION_FAILED` (jangan bocorkan gate mana yang kena); kode asli ada di `error_code` log.
 Kode asli hanya tampil di respons jika `DEBUG_RESPONSE=1` (harness kalibrasi).
@@ -260,5 +267,5 @@ dicatat di `would_reject_code`, tapi request diterima. ENROLL, NO_FACE, dan NOT_
 |---|---|
 | G1 Parity | Embedding Go vs Python referensi: cosine ≥ **0.999** pada set golden (`golden_expected.json`); skor liveness selisih ≤ 0.01; semua metrik Tahap 1–2 selisih ≤ 1% |
 | G2 Kalibrasi | Lihat `prd.md` §6 — threshold dikunci dari data 10–15 orang × 10 HP nyata |
-| G3 Load | k6 morning burst **25 RPS** selama 10 menit pada hardware target: p95 `/verify` ≤ 2.5 s, error 5xx = 0, RSS stabil (tidak naik > 10% setelah 30 menit soak → tidak ada Cgo leak) |
+| G3 Load | `cmd/loadtest` morning burst **25 RPS** selama 10 menit pada hardware target: p95 `/verify` ≤ 2.5 s, error 5xx = 0, RSS stabil (tidak naik > 10% setelah 30 menit soak → tidak ada Cgo leak) |
 | G4 Konkurensi | Test: 2 request paralel karyawan sama → tepat 1 diproses, 1 dapat 429; retry key sama → respons identik, `face_challenges` tidak disentuh |
