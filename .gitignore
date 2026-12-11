@@ -8,3 +8,5 @@ thresholds.suggested.env
 __pycache__/
 models/*.onnx
 internal/face/testdata/golden/
+.e2e/
+third_party/

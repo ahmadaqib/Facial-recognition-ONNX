@@ -9,7 +9,7 @@ import (
 )
 
 // Gate G1 parity (spec.md §7): Go vs python/ref.py on testdata/golden (regenerate with python/golden.py).
-// Needs ONNX Runtime: ORT_LIB (default /opt/homebrew/lib/libonnxruntime.dylib) and ../../models.
+// Needs ONNX Runtime: ORT_LIB (default DefaultORTLib()) and ../../models.
 
 type goldenCase struct {
 	Prev, Main string
@@ -32,7 +32,7 @@ func ortLib() string {
 	if p := os.Getenv("ORT_LIB"); p != "" {
 		return p
 	}
-	return "/opt/homebrew/lib/libonnxruntime.dylib"
+	return DefaultORTLib()
 }
 
 func loadPNG(t *testing.T, p string) *BGR {

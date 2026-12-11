@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"path/filepath"
+	"runtime"
 	"sort"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -25,6 +26,18 @@ var (
 
 // Face = one YuNet detection: x, y, w, h, 5 landmarks (x,y), score — same layout as cv2.FaceDetectorYN rows.
 type Face [15]float64
+
+// DefaultORTLib is the ONNX Runtime library path used when ORT_LIB is not set.
+// On Windows always set ORT_LIB to a full path: a bare "onnxruntime.dll" can resolve to the older copy in System32.
+func DefaultORTLib() string {
+	switch runtime.GOOS {
+	case "windows":
+		return "onnxruntime.dll"
+	case "linux":
+		return "libonnxruntime.so"
+	}
+	return "/opt/homebrew/lib/libonnxruntime.dylib"
+}
 
 // Init loads the ONNX Runtime shared library once per process.
 func Init(libPath string) error {

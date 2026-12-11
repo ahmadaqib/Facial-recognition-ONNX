@@ -6,31 +6,33 @@ set -euo pipefail
 API=${API:-http://localhost:8080/api/v1}
 FX=${FX:-internal/face/testdata/golden}
 fail=0
+PY=$(command -v python3 >/dev/null && python3 -c "" 2>/dev/null && echo python3 || echo python)
+T=.e2e; mkdir -p "$T"
 
 for _ in $(seq 1 60); do curl -sf "$API/config" >/dev/null && break; sleep 0.5; done
 
-j() { python3 -c "import json,sys;print(json.load(sys.stdin)$1)"; }
+j() { $PY -c "import json,sys;print(json.load(sys.stdin)$1)"; }
 emp=$(curl -sf -XPOST "$API/employees" -H 'Content-Type: application/json' -d '{"name":"e2e-'$RANDOM'"}' | j "['id']")
 chal() { curl -sf -XPOST "$API/face/challenges" -H 'Content-Type: application/json' \
   -d "{\"employee_id\":\"$emp\",\"purpose\":\"$1\",\"lat\":-6.2,\"lng\":106.8,\"accuracy_m\":12}" | j "['challenge_id']"; }
 verify() { # challenge key prev main [device]
-  curl -s -o /tmp/e2e_body.json -w '%{http_code}' -XPOST "$API/face/verify" \
+  curl -s -o $T/e2e_body.json -w '%{http_code}' -XPOST "$API/face/verify" \
     -H "Idempotency-Key: $2" -H "X-Device-Id: ${5:-dev-e2e}" \
     -F employee_id="$emp" -F challenge_id="$1" -F frame_gap_ms=250 \
     -F frame_prev=@"$FX/$3" -F frame_main=@"$FX/$4"
 }
 expect() { # name want got
-  local body; body=$(cat /tmp/e2e_body.json)
+  local body; body=$(cat $T/e2e_body.json)
   if [[ "$3" == "$2" ]]; then echo "PASS $1 ($3)"; else echo "FAIL $1: want $2 got $3 $body"; fail=1; fi
 }
-code() { python3 -c "import json;b=json.load(open('/tmp/e2e_body.json'));print(b.get('gate',{}).get('code') or b.get('error') or b.get('status'))"; }
+code() { $PY -c "import json;b=json.load(open('$T/e2e_body.json'));print(b.get('gate',{}).get('code') or b.get('error') or b.get('status'))"; }
 
 c=$(chal CHECK_IN); s=$(verify "$c" k0 smoke_prev.png smoke_main.png); expect "check-in before enroll" "409 NOT_ENROLLED" "$s $(code)"
 c=$(chal ENROLL);   s=$(verify "$c" k1 smoke_prev.png smoke_main.png); expect "enroll" "200 ENROLLED" "$s $(code)"
 c=$(chal CHECK_IN); s=$(verify "$c" k2 small_prev.png small_main.png); expect "check-in" "200 VERIFIED" "$s $(code)"
-cp /tmp/e2e_body.json /tmp/e2e_first.json
+cp $T/e2e_body.json $T/e2e_first.json
 s=$(verify "$c" k2 small_prev.png small_main.png)
-same_json=$(python3 -c "import json;print(json.load(open('/tmp/e2e_first.json'))==json.load(open('/tmp/e2e_body.json')))")
+same_json=$($PY -c "import json;print(json.load(open('$T/e2e_first.json'))==json.load(open('$T/e2e_body.json')))")
 if [[ "$s" == 200 && "$same_json" == True ]]; then echo "PASS idempotent replay (same JSON)"; else echo "FAIL idempotent replay $s"; fail=1; fi
 s=$(verify "$c" k3 small_prev.png small_main.png); expect "reused challenge, new key" "410 CHALLENGE_EXPIRED_OR_USED" "$s $(code)"
 c=$(chal CHECK_IN); s=$(verify "$c" k4 small_prev.png small_main.png); expect "same frames again" "403 REPLAY_DETECTED" "$s $(code)"

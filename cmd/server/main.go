@@ -49,7 +49,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	if err := face.Init(env("ORT_LIB", "/opt/homebrew/lib/libonnxruntime.dylib")); err != nil {
+	if err := face.Init(env("ORT_LIB", face.DefaultORTLib())); err != nil {
 		log.Fatal("onnxruntime: ", err)
 	}
 	pool, err := face.NewPool(env("MODELS_DIR", "models"), workers)

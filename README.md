@@ -3,6 +3,8 @@
 Go API (`internal/face` + `cmd/server`), Python reference/golden/calibration (`python/`), Svelte test UI (`web/`).
 Spec: [spec.md](spec.md) · Product: [prd.md](prd.md)
 
+**Windows:** lihat [docs/WINDOWS.md](docs/WINDOWS.md). Langkah di bawah untuk macOS (Homebrew); di Linux sama, kecuali ONNX Runtime diambil dari rilis GitHub dan `ORT_LIB` diarahkan ke `libonnxruntime.so`.
+
 ## Prasyarat (macOS)
 ```bash
 brew install onnxruntime postgresql@17
@@ -30,7 +32,8 @@ Buka http://localhost:8080. Migrasi SQL jalan otomatis saat start.
 | `DEBUG_RESPONSE` | `0` | `1` = skor mentah di respons + kode 403 asli (wajib untuk UI uji) |
 | `SAVE_FRAMES_DIR` | – | simpan setiap percobaan sebagai `<log_id>_{prev,main}.png` |
 | `FACE_WORKERS` | jumlah CPU | ukuran worker pool |
-| `MODELS_DIR`, `ORT_LIB`, `WEB_DIR`, `PORT` | `models`, `/opt/homebrew/lib/libonnxruntime.dylib`, `web/dist`, `8080` | |
+| `MODELS_DIR`, `WEB_DIR`, `PORT` | `models`, `web/dist`, `8080` | |
+| `ORT_LIB` | macOS: `/opt/homebrew/lib/libonnxruntime.dylib`, Linux: `libonnxruntime.so`, Windows: wajib path lengkap | shared library ONNX Runtime |
 | `TLS_CERT`, `TLS_KEY` | – | HTTPS untuk uji dari HP (kamera & GPS butuh HTTPS) |
 | `OFFICE_TZ` | `UTC` | batas hari untuk alert multi-account |
 | `ROLLOUT_POST_AUDIT` | `1` | enrollment baru ditandai `requires_post_audit` |
