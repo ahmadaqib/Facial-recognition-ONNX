@@ -1,0 +1,10 @@
+bin/
+data/
+web/node_modules/
+web/dist/
+logs.csv
+thresholds.suggested.env
+*.pem
+__pycache__/
+models/*.onnx
+internal/face/testdata/golden/
